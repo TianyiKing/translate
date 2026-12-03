@@ -249,15 +249,14 @@ input:checked+.slider:before {
   margin: 8px 0;
 }
 
-/* Tighter spacing for settings groups (Baidu, Local Model) */
+/* Service settings */
 .settings-group .input-group {
   gap: 4px;
   margin-bottom: 12px;
 }
 
-.settings-group input[type="text"],
 .settings-group input[type="number"],
-.settings-group input[type="password"] {
+.settings-group select {
   width: 100%;
   padding: 8px;
   border: 1px solid var(--border-color);
@@ -266,9 +265,8 @@ input:checked+.slider:before {
   box-sizing: border-box;
 }
 
-.settings-group input[type="text"]:focus,
 .settings-group input[type="number"]:focus,
-.settings-group input[type="password"]:focus {
+.settings-group select:focus {
   outline: none;
   border-color: var(--primary-color);
 }

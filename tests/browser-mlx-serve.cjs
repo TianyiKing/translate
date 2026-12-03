@@ -6,7 +6,7 @@ const { resolve, join } = require('node:path');
 const puppeteer = require(process.env.PUPPETEER_MODULE || 'puppeteer');
 
 const extensionPath = resolve(__dirname, '..');
-const artifacts = mkdtempSync(join(tmpdir(), 'translate-hymt2-browser-'));
+const artifacts = mkdtempSync(join(tmpdir(), 'translate-mlx-browser-'));
 const requests = [];
 const timers = new Set();
 const errors = [];
@@ -20,25 +20,39 @@ const server = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
-    const entry = { body, completed: false, aborted: false };
+    if (req.url === '/v1/audio/speech') {
+        requests.push({ text: body.input, body, path: req.url });
+        res.writeHead(200, { 'Content-Type': 'audio/wav' });
+        // 80 samples of 8 kHz mono PCM silence for the offscreen audio element.
+        const header = Buffer.from('52494646c400000057415645666d74201000000001000100401f0000803e00000200100064617461a0000000', 'hex');
+        res.end(Buffer.concat([header, Buffer.alloc(160)]));
+        return;
+    }
+    if (req.url !== '/v1/chat/completions') {
+        res.writeHead(404).end();
+        return;
+    }
+    const prompt = body.messages[0].content;
+    const text = prompt.slice(prompt.indexOf('\n\n') + 2);
+    const entry = { body, text, path: req.url, completed: false, aborted: false };
     requests.push(entry);
     res.on('close', () => { entry.aborted = !res.writableFinished; });
     const delay = {
         'Slow success': 31000, 'Default timeout': 34000,
         'Custom timeout': 3000, 'Body timeout': 3000,
         'First request': 1200, 'Second request': 100, 'Close request': 800
-    }[body.text] || 30;
-    if (body.text === 'Body timeout') {
+    }[text] || 30;
+    if (text === 'Body timeout') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.flushHeaders();
     }
     const timer = setTimeout(() => {
         timers.delete(timer);
         if (res.destroyed) return;
-        const failed = body.text === 'Page error' &&
-            requests.filter(item => item.body.text === body.text).length === 1;
+        const failed = text === 'Page error' &&
+            requests.filter(item => item.text === text).length === 1;
         if (!res.headersSent) res.writeHead(failed ? 503 : 200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ translated_text: `Result: ${body.text}` }));
+        res.end(JSON.stringify({ choices: [{ message: { content: `Result: ${text}` } }] }));
         entry.completed = true;
     }, delay);
     timers.add(timer);
@@ -59,7 +73,7 @@ async function waitFor(check, timeout = 5000) {
 }
 
 async function step(name, fn) {
-    if (process.env.HY_MT2_SKIP_SLOW === '1' &&
+    if (process.env.MLX_SERVE_SKIP_SLOW === '1' &&
         /31 seconds|32 second timeout/.test(name)) return;
     const start = Date.now();
     await fn();
@@ -113,7 +127,11 @@ async function dismiss() {
 
 async function manual(text, timeout = 5000) {
     await popup.bringToFront();
-    await popup.evaluate(text => { document.querySelector('#inputText').value = text; }, text);
+    await popup.evaluate(text => {
+        const input = document.querySelector('#inputText');
+        input.value = text;
+        input.dispatchEvent(new Event('input'));
+    }, text);
     await popup.click('#translateBtn');
     await popup.waitForFunction(() => {
         const text = document.querySelector('#outputText').textContent;
@@ -151,57 +169,72 @@ async function main() {
     cdp = await browser.target().createCDPSession();
     popup = await browser.newPage();
     popup.on('pageerror', error => errors.push(error.message));
+    popup.on('console', message => {
+        if (['error', 'warn'].includes(message.type())) errors.push(message.text());
+    });
     await popup.setViewport({ width: 360, height: 600 });
     await popup.goto(`chrome-extension://${extensionId}/popup.html`);
-    await popup.waitForFunction(() => document.querySelector('input[name="provider"]:checked'));
-    await step('defaults, source selection, settings validation and persistence', async () => {
-        await popup.click('input[name="provider"][value="hy_mt2"]');
-        await popup.waitForSelector('#hyMt2Settings:not(.hidden)');
-        await popup.click('#saveHyMt2');
-        assert.equal(await popup.$eval('#hyMt2Port', node => node.value), '8096');
-        assert.equal(await popup.$eval('#hyMt2TimeoutSeconds', node => node.value), '32');
-        const dialogs = [];
-        popup.on('dialog', async dialog => {
-            dialogs.push(dialog.message());
-            await dialog.dismiss();
-        });
-        for (const [id, value] of [['hyMt2Port', '65536'], ['hyMt2TimeoutSeconds', '0']]) {
+    await popup.waitForFunction(() => document.querySelector('input[name="ttsProvider"]:checked'));
+    assert.equal(await popup.title(), 'Translator');
+    assert.ok((await popup.$eval('body', node => node.innerText)).includes('Hy-MT3-30B-A3B'));
+    await step('settings validation, voice selection and persistence', async () => {
+        assert.equal(await popup.$('input[name="provider"]'), null);
+        assert.deepEqual(await popup.$$eval('input[name="ttsProvider"]', nodes => nodes.map(n => n.value)), ['google', 'local']);
+        assert.equal(await popup.$eval('input[name="ttsProvider"]:checked', node => node.value), 'google');
+        await popup.click('#saveMlxServe');
+        assert.equal(await popup.$eval('#mlxServePort', node => node.value), '11234');
+        assert.equal(await popup.$eval('#translationTimeoutSeconds', node => node.value), '32');
+        for (const [id, value] of [['mlxServePort', '65536'], ['translationTimeoutSeconds', '0']]) {
             await popup.evaluate(({ id, value, port }) => {
-                document.querySelector('#hyMt2Port').value = port;
-                document.querySelector('#hyMt2TimeoutSeconds').value = 32;
+                document.querySelector('#mlxServePort').value = port;
+                document.querySelector('#translationTimeoutSeconds').value = 32;
                 document.getElementById(id).value = value;
             }, { id, value, port });
-            await popup.click('#saveHyMt2');
-            await waitFor(() => dialogs.length === (id === 'hyMt2Port' ? 1 : 2));
+            await popup.click('#saveMlxServe');
+            assert.equal(await popup.$eval('#' + id, node => node.validity.valid), false);
+            assert.equal(await popup.$eval('#saveMlxServe', node => node.getAttribute('aria-expanded')), 'true');
         }
         await popup.evaluate(port => {
-            document.querySelector('#hyMt2Port').value = port;
-            document.querySelector('#hyMt2TimeoutSeconds').value = 32;
+            document.querySelector('#mlxServePort').value = port;
+            document.querySelector('#translationTimeoutSeconds').value = 32;
         }, port);
-        await popup.click('#saveHyMt2');
-        await popup.waitForSelector('#hyMt2Inputs.hidden');
-        const saved = await popup.evaluate(() => chrome.storage.local.get([
-            'provider', 'ttsProvider', 'hyMt2Port', 'hyMt2TimeoutSeconds'
-        ]));
-        assert.deepEqual(saved, { provider: 'hy_mt2', ttsProvider: 'google', hyMt2Port: port, hyMt2TimeoutSeconds: 32 });
+        await popup.click('#saveMlxServe');
+        await popup.waitForSelector('#mlxServeInputs.hidden');
+        await popup.click('input[name="ttsProvider"][value="local"]');
+        await popup.select('#localTtsVoice', 'bf_emma');
+        await popup.waitForFunction(async () => (await chrome.storage.local.get('localTtsVoice')).localTtsVoice === 'bf_emma');
         await popup.reload();
-        await popup.waitForSelector('#hyMt2Settings:not(.hidden)');
-        await popup.click('#saveHyMt2');
-        await popup.screenshot({ path: join(artifacts, 'settings.png'), fullPage: true });
+        await popup.waitForSelector('#localTtsSettings:not(.hidden)');
+        assert.equal(await popup.$eval('#localTtsVoice', node => node.value), 'bf_emma');
+        await popup.click('#saveMlxServe');
+        assert.equal(await popup.$eval('#mlxServePort', node => Number(node.value)), port);
         assert.equal(await popup.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        await popup.screenshot({ path: join(artifacts, 'settings.png'), fullPage: true });
     });
 
     await settings({ selectionMode: true, floatingMode: true, shortcutsEnabled: true });
     page = await browser.newPage();
     page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => {
+        if (['error', 'warn'].includes(message.type())) errors.push(message.text());
+    });
     await page.setViewport({ width: 1100, height: 800 });
     await page.goto(`http://127.0.0.1:${port}/`);
     await page.waitForSelector('.pt-floating-widget');
     await step('manual translation request shape', async () => {
         assert.equal(await manual('Manual translation'), 'Result: Manual translation');
+        assert.equal(requests.at(-1).path, '/v1/chat/completions');
+        assert.equal(requests.at(-1).body.model, 'Tencent-Hunyuan/Hy-MT3-30B-A3B-GGUF');
+        assert.equal(requests.at(-1).text, 'Manual translation');
+    });
+    await step('Kokoro speech button sends the selected voice and plays WAV offscreen', async () => {
+        await popup.click('#listenBtn');
+        await waitFor(() => requests.at(-1).path === '/v1/audio/speech');
         assert.deepEqual(requests.at(-1).body, {
-            text: 'Manual translation', source_lang: 'en', target_lang: 'zh'
+            model: 'ddalcu/Kokoro-82M-MLX-Serve', input: 'Manual translation', voice: 'bf_emma', response_format: 'wav'
         });
+        const result = await popup.evaluate(() => chrome.runtime.sendMessage({ action: 'SPEAK_TEXT', text: 'Hello' }));
+        assert.deepEqual(result, { success: true });
     });
     await step('selection request succeeds after 31 seconds without worker debugger', async () => {
         await selectionTranslate('Slow success');
@@ -218,21 +251,21 @@ async function main() {
         await unattachedWorker();
     });
     await step('custom timeout includes receiving response body', async () => {
-        await settings({ hyMt2TimeoutSeconds: 1 });
+        await settings({ translationTimeoutSeconds: 1 });
         assert.equal(await manual('Custom timeout'), 'Translation Timed Out');
         assert.equal(await manual('Body timeout'), 'Translation Timed Out');
-        await settings({ hyMt2TimeoutSeconds: 32 });
+        await settings({ translationTimeoutSeconds: 32 });
     });
     await step('dismissed request completes and old result cannot replace new bubble', async () => {
         await selectionTranslate('Close request');
         await dismiss();
-        await waitFor(() => requests.some(item => item.body.text === 'Close request' && item.completed));
+        await waitFor(() => requests.some(item => item.text === 'Close request' && item.completed));
         assert.equal(await page.$('.pt-translation-bubble'), null);
         await selectionTranslate('First request');
         await dismiss();
         await selectionTranslate('Second request');
         await bubbleResult('Result: Second request');
-        await waitFor(() => requests.some(item => item.body.text === 'First request' && item.completed));
+        await waitFor(() => requests.some(item => item.text === 'First request' && item.completed));
         await bubbleResult('Result: Second request');
         await dismiss();
     });
@@ -253,9 +286,9 @@ async function main() {
             ['翻译错误', 'Result: Page error']);
     });
 
-    if (process.env.HY_MT2_LIVE === '1') {
-        await step('live Hy-MT2: manual, selection, keyboard and full page', async () => {
-            await settings({ hyMt2Port: Number(process.env.HY_MT2_PORT || 8096), hyMt2TimeoutSeconds: 32 });
+    if (process.env.MLX_SERVE_LIVE === '1') {
+        await step('live Hy-MT3: manual, selection, keyboard and full page', async () => {
+            await settings({ mlxServePort: Number(process.env.MLX_SERVE_PORT || 11234), translationTimeoutSeconds: 32 });
             const result = await manual('The meeting starts at nine tomorrow morning.', 35000);
             assert.match(result, /[\u3400-\u9fff]/);
             console.log(`LIVE manual: ${result}`);
@@ -283,6 +316,26 @@ async function main() {
             console.log(`LIVE page: ${translations.join(' | ')}`);
             await page.screenshot({ path: join(artifacts, 'page-translation.png') });
         });
+        await step('live Kokoro speech plays through offscreen', async () => {
+            await popup.bringToFront();
+            const result = await popup.evaluate(() => chrome.runtime.sendMessage({
+                action: 'SPEAK_TEXT', text: 'Please close the window.'
+            }));
+            assert.deepEqual(result, { success: true });
+            await popup.reload();
+            await popup.waitForSelector('#localTtsSettings:not(.hidden)');
+            await popup.click('#saveMlxServe');
+            await popup.screenshot({ path: join(artifacts, 'live-popup.png'), fullPage: true });
+        });
+    }
+    if (process.env.GOOGLE_TTS_LIVE === '1') {
+        await step('live Google English speech plays through offscreen', async () => {
+            await popup.bringToFront();
+            await popup.click('input[name="ttsProvider"][value="google"]');
+            await popup.waitForFunction(async () => (await chrome.storage.local.get('ttsProvider')).ttsProvider === 'google');
+            const result = await popup.evaluate(() => chrome.runtime.sendMessage({ action: 'SPEAK_TEXT', text: 'Good morning.' }));
+            assert.deepEqual(result, { success: true });
+        });
     }
     assert.deepEqual(errors, []);
     console.log(`Artifacts: ${artifacts}`);
@@ -297,7 +350,7 @@ main().catch(error => {
             text: document.body.innerText,
             selection: window.getSelection().toString()
         })).catch(() => null));
-        console.error('Requests:', requests.map(item => item.body.text));
+        console.error('Requests:', requests.map(item => item.text));
         console.error('Page errors:', errors);
         await page.screenshot({ path: join(artifacts, 'failure.png') }).catch(() => {});
         console.error(`Artifacts: ${artifacts}`);

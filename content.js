@@ -5,40 +5,6 @@ function isEnglish(text) {
     return /[a-zA-Z]{2,}/.test(text);
 }
 
-// Helper to call translation API via Background Script
-async function translateText(text) {
-    try {
-        const settings = await chrome.storage.local.get(['provider']);
-        const provider = settings.provider || 'google';
-        return await new Promise((resolve) => {
-            let isResolved = false;
-            let timeoutId;
-            const finish = (translation) => {
-                if (isResolved) return;
-                isResolved = true;
-                clearTimeout(timeoutId);
-                resolve(translation);
-            };
-            // Hy-MT2 uses the background request's configurable timeout for every entry point.
-            if (provider !== 'hy_mt2') {
-                timeoutId = setTimeout(() => finish('ERROR:TIMEOUT'), 5000);
-            }
-
-            try {
-                chrome.runtime.sendMessage({ action: 'TRANSLATE_TEXT', text, provider }, (response) => {
-                    const error = chrome.runtime.lastError;
-                    finish(error ? 'ERROR:FAILED' : response?.translation || 'ERROR:FAILED');
-                });
-            } catch (error) {
-                finish('ERROR:FAILED');
-            }
-        });
-    } catch (error) {
-        console.error('Translation request failed:', error);
-        return 'ERROR:FAILED';
-    }
-}
-
 // Helper to play audio via Background Script (uses offscreen document to bypass CSP)
 function playAudio(text) {
     chrome.runtime.sendMessage({ action: 'SPEAK_TEXT', text }, (response) => {
@@ -282,8 +248,10 @@ async function startTranslation() {
                         translation = '翻译错误';
                     } else if (translation === 'ERROR:TIMEOUT') {
                         translation = '翻译超时';
-                    } else if (translation === 'ERROR:HY_MT2_CONNREFUSED') {
-                        translation = '无法连接 Hy-MT2 翻译服务';
+                    } else if (translation === 'ERROR:MLX_CONNREFUSED') {
+                        translation = '无法连接 mlx-serve 翻译服务';
+                    } else if (translation === 'ERROR:INCOMPLETE') {
+                        translation = '译文不完整，请缩短原文';
                     } else if (translation.startsWith('ERROR:')) {
                         translation = '翻译错误';
                     } else {
@@ -488,23 +456,7 @@ async function showTranslationBubbleAtMouse(text) {
 
     const translation = await translateText(text);
     if (activeBubble === bubble && bubble.isConnected) {
-        if (translation && !translation.startsWith('ERROR:')) {
-            activeBubble.textContent = translation;
-        } else {
-            const errorMap = {
-                'ERROR:BAIDU_54003': 'Baidu Error: Access Frequency Too High',
-                'ERROR:BAIDU_54004': 'Baidu Error: Insufficient Balance',
-                'ERROR:BAIDU_54005': 'Baidu Error: Long Query Frequency Too High',
-                'ERROR:BAIDU_52003': 'Baidu Error: Unauthorized User',
-                'ERROR:BAIDU_58002': 'Baidu Error: Service Timeout',
-                'ERROR:LOCAL_CONNREFUSED': 'Local Model Server Unreachable (Start mlx_vlm.server)',
-                'ERROR:HY_MT2_CONNREFUSED': 'Hy-MT2 Server Unreachable (Check Service and Port)',
-                'ERROR:GOOGLE_BLOCKED': 'Google Blocked by Anti-Bot (Try Baidu/Local)',
-                'ERROR:TIMEOUT': 'Translation Timed Out',
-                'ERROR:FAILED': 'Translation Failed'
-            };
-            activeBubble.textContent = errorMap[translation] || 'Translation failed.';
-        }
+        bubble.textContent = translationMessage(translation);
 
         // Re-calculate position after content update
         updatePosition();
@@ -595,23 +547,7 @@ async function showTranslationBubble(x, y, text) {
 
     const translation = await translateText(text);
     if (activeBubble === bubble && bubble.isConnected) {
-        if (translation && !translation.startsWith('ERROR:')) {
-            activeBubble.textContent = translation;
-        } else {
-            const errorMap = {
-                'ERROR:BAIDU_54003': 'Baidu Error: Access Frequency Too High',
-                'ERROR:BAIDU_54004': 'Baidu Error: Insufficient Balance',
-                'ERROR:BAIDU_54005': 'Baidu Error: Long Query Frequency Too High',
-                'ERROR:BAIDU_52003': 'Baidu Error: Unauthorized User',
-                'ERROR:BAIDU_58002': 'Baidu Error: Service Timeout',
-                'ERROR:LOCAL_CONNREFUSED': 'Local Model Server Unreachable (Start mlx_vlm.server)',
-                'ERROR:HY_MT2_CONNREFUSED': 'Hy-MT2 Server Unreachable (Check Service and Port)',
-                'ERROR:GOOGLE_BLOCKED': 'Google Blocked by Anti-Bot (Try Baidu/Local)',
-                'ERROR:TIMEOUT': 'Translation Timed Out',
-                'ERROR:FAILED': 'Translation Failed'
-            };
-            activeBubble.textContent = errorMap[translation] || 'Translation failed.';
-        }
+        bubble.textContent = translationMessage(translation);
     }
 }
 

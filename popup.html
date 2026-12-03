@@ -6,9 +6,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Translator</title>
   <link rel="stylesheet" href="popup.css">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 </head>
 
 <body>
@@ -64,120 +61,47 @@
 
     <div class="separator"></div>
 
-    <div class="radio-group">
-      <label class="group-label">Translation Source</label>
-      <label class="radio-item">
-        <input type="radio" name="provider" value="google">
-        <span>Google</span>
-      </label>
-      <label class="radio-item">
-        <input type="radio" name="provider" value="baidu">
-        <span>Baidu</span>
-      </label>
-      <label class="radio-item">
-        <input type="radio" name="provider" value="local">
-        <span>Local Model (mlx-vlm)</span>
-      </label>
-      <label class="radio-item">
-        <input type="radio" name="provider" value="hy_mt2">
-        <span>Hy-MT2</span>
-      </label>
+    <div class="input-group">
+      <span class="group-label">Translation Source</span>
+      <span>Hy-MT3-30B-A3B · mlx-serve</span>
     </div>
-
+    <div class="settings-group">
+      <div id="mlxServeInputs" class="hidden">
+        <div class="input-group">
+          <label for="mlxServePort">mlx-serve port (translation and speech)</label>
+          <input type="number" id="mlxServePort" min="1" max="65535" step="1" required>
+        </div>
+        <div class="input-group">
+          <label for="translationTimeoutSeconds">Translation timeout (seconds)</label>
+          <input type="number" id="translationTimeoutSeconds" min="1" max="120" step="1" required>
+        </div>
+      </div>
+      <button id="saveMlxServe" class="secondary-btn" aria-controls="mlxServeInputs" aria-expanded="false">Edit mlx-serve Settings</button>
+    </div>
     <div class="radio-group">
-      <label class="group-label">TTS Source</label>
+      <span class="group-label">TTS Source</span>
       <label class="radio-item">
         <input type="radio" name="ttsProvider" value="google">
         <span>Google</span>
       </label>
       <label class="radio-item">
-        <input type="radio" name="ttsProvider" value="baidu">
-        <span>Baidu</span>
-      </label>
-      <label class="radio-item">
         <input type="radio" name="ttsProvider" value="local">
-        <span>Local TTS (mlx-audio Kokoro)</span>
+        <span>Kokoro-82M · mlx-serve</span>
       </label>
     </div>
-
-    <div id="baiduSettings" class="settings-group hidden">
-      <div id="baiduKeyInputs">
-        <div class="input-group">
-          <label for="baiduAppId">App ID</label>
-          <input type="text" id="baiduAppId" placeholder="Enter App ID">
-        </div>
-        <div class="input-group">
-          <label for="baiduSecret">Secret Key</label>
-          <input type="password" id="baiduSecret" placeholder="Enter Secret Key">
-        </div>
-      </div>
-      <button id="saveBaiduKeys" class="secondary-btn">Save Keys</button>
-    </div>
-
-    <div id="localModelSettings" class="settings-group hidden">
-      <label class="group-label">Local Model Settings</label>
-      <div id="localModelInputs">
-        <div class="input-group">
-          <label for="localModelName">Model Name</label>
-          <input type="text" id="localModelName" placeholder="mlx-community/gemma-4-31b-it-mxfp4">
-        </div>
-        <div class="input-group">
-          <label for="localModelPort">Port</label>
-          <input type="text" id="localModelPort" placeholder="8099">
-        </div>
-      </div>
-      <button id="saveLocalModel" class="secondary-btn">Save Model Settings</button>
-    </div>
-
-    <div id="hyMt2Settings" class="settings-group hidden">
-      <label class="group-label">Hy-MT2 Settings</label>
-      <div id="hyMt2Inputs">
-        <div class="input-group">
-          <label for="hyMt2Port">Port</label>
-          <input type="number" id="hyMt2Port" min="1" max="65535" step="1" placeholder="8096">
-        </div>
-        <div class="input-group">
-          <label for="hyMt2TimeoutSeconds">Timeout (seconds)</label>
-          <input type="number" id="hyMt2TimeoutSeconds" min="1" max="120" step="1" placeholder="32">
-        </div>
-      </div>
-      <button id="saveHyMt2" class="secondary-btn">Save Hy-MT2 Settings</button>
-    </div>
-
     <div id="localTtsSettings" class="settings-group hidden">
-      <label class="group-label">Local TTS Settings</label>
-      <div id="localTtsInputs">
-        <div class="input-group">
-          <label for="localTtsUrl">Endpoint URL</label>
-          <input type="text" id="localTtsUrl" placeholder="http://127.0.0.1:8098/v1/audio/speech">
-        </div>
-        <div class="input-group">
-          <label>Voice</label>
-          <div class="radio-group">
-            <label class="radio-item">
-              <input type="radio" name="localTtsVoice" value="af_heart">
-              <span>af_heart (US Female)</span>
-            </label>
-            <label class="radio-item">
-              <input type="radio" name="localTtsVoice" value="am_michael">
-              <span>am_michael (US Male)</span>
-            </label>
-            <label class="radio-item">
-              <input type="radio" name="localTtsVoice" value="bf_emma">
-              <span>bf_emma (UK Female)</span>
-            </label>
-            <label class="radio-item">
-              <input type="radio" name="localTtsVoice" value="bm_george">
-              <span>bm_george (UK Male)</span>
-            </label>
-          </div>
-        </div>
+      <div class="input-group">
+        <label for="localTtsVoice">Kokoro Voice</label>
+        <select id="localTtsVoice">
+          <option value="af_heart">af_heart (US Female)</option>
+          <option value="am_michael">am_michael (US Male)</option>
+          <option value="bf_emma">bf_emma (UK Female)</option>
+          <option value="bm_george">bm_george (UK Male)</option>
+        </select>
       </div>
-      <button id="saveLocalTts" class="secondary-btn">Save TTS Settings</button>
     </div>
-
   </div>
+  <script src="translator.js"></script>
   <script src="popup.js"></script>
 </body>
-
 </html>
