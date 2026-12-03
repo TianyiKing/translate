@@ -34,6 +34,7 @@ const server = createServer(async (req, res) => {
     }
     const prompt = body.messages[0].content;
     const text = prompt.slice(prompt.indexOf('\n\n') + 2);
+    const lookup = prompt.includes('英汉词典');
     const entry = { body, text, path: req.url, completed: false, aborted: false };
     requests.push(entry);
     res.on('close', () => { entry.aborted = !res.writableFinished; });
@@ -52,7 +53,8 @@ const server = createServer(async (req, res) => {
         const failed = text === 'Page error' &&
             requests.filter(item => item.text === text).length === 1;
         if (!res.headersSent) res.writeHead(failed ? 503 : 200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ choices: [{ message: { content: `Result: ${text}` } }] }));
+        const content = lookup ? `词性与释义\n双语例句 ${text}` : `Result: ${text}`;
+        res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content } }] }));
         entry.completed = true;
     }, delay);
     timers.add(timer);
@@ -181,33 +183,33 @@ async function main() {
         assert.equal(await popup.$('input[name="provider"]'), null);
         assert.deepEqual(await popup.$$eval('input[name="ttsProvider"]', nodes => nodes.map(n => n.value)), ['google', 'local']);
         assert.equal(await popup.$eval('input[name="ttsProvider"]:checked', node => node.value), 'google');
-        await popup.click('#saveMlxServe');
-        assert.equal(await popup.$eval('#mlxServePort', node => node.value), '11234');
+        await popup.click('#saveMlxGateway');
+        assert.equal(await popup.$eval('#mlxGatewayPort', node => node.value), '12345');
         assert.equal(await popup.$eval('#translationTimeoutSeconds', node => node.value), '32');
-        for (const [id, value] of [['mlxServePort', '65536'], ['translationTimeoutSeconds', '0']]) {
+        for (const [id, value] of [['mlxGatewayPort', '65536'], ['translationTimeoutSeconds', '0']]) {
             await popup.evaluate(({ id, value, port }) => {
-                document.querySelector('#mlxServePort').value = port;
+                document.querySelector('#mlxGatewayPort').value = port;
                 document.querySelector('#translationTimeoutSeconds').value = 32;
                 document.getElementById(id).value = value;
             }, { id, value, port });
-            await popup.click('#saveMlxServe');
+            await popup.click('#saveMlxGateway');
             assert.equal(await popup.$eval('#' + id, node => node.validity.valid), false);
-            assert.equal(await popup.$eval('#saveMlxServe', node => node.getAttribute('aria-expanded')), 'true');
+            assert.equal(await popup.$eval('#saveMlxGateway', node => node.getAttribute('aria-expanded')), 'true');
         }
         await popup.evaluate(port => {
-            document.querySelector('#mlxServePort').value = port;
+            document.querySelector('#mlxGatewayPort').value = port;
             document.querySelector('#translationTimeoutSeconds').value = 32;
         }, port);
-        await popup.click('#saveMlxServe');
-        await popup.waitForSelector('#mlxServeInputs.hidden');
+        await popup.click('#saveMlxGateway');
+        await popup.waitForSelector('#mlxGatewayInputs.hidden');
         await popup.click('input[name="ttsProvider"][value="local"]');
         await popup.select('#localTtsVoice', 'bf_emma');
         await popup.waitForFunction(async () => (await chrome.storage.local.get('localTtsVoice')).localTtsVoice === 'bf_emma');
         await popup.reload();
         await popup.waitForSelector('#localTtsSettings:not(.hidden)');
         assert.equal(await popup.$eval('#localTtsVoice', node => node.value), 'bf_emma');
-        await popup.click('#saveMlxServe');
-        assert.equal(await popup.$eval('#mlxServePort', node => Number(node.value)), port);
+        await popup.click('#saveMlxGateway');
+        assert.equal(await popup.$eval('#mlxGatewayPort', node => Number(node.value)), port);
         assert.equal(await popup.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         await popup.screenshot({ path: join(artifacts, 'settings.png'), fullPage: true });
     });
@@ -224,14 +226,14 @@ async function main() {
     await step('manual translation request shape', async () => {
         assert.equal(await manual('Manual translation'), 'Result: Manual translation');
         assert.equal(requests.at(-1).path, '/v1/chat/completions');
-        assert.equal(requests.at(-1).body.model, 'Tencent-Hunyuan/Hy-MT3-30B-A3B-GGUF');
+        assert.equal(requests.at(-1).body.model, 'Hy-MT3-30B-A3B-MLX-BF16');
         assert.equal(requests.at(-1).text, 'Manual translation');
     });
     await step('Kokoro speech button sends the selected voice and plays WAV offscreen', async () => {
         await popup.click('#listenBtn');
         await waitFor(() => requests.at(-1).path === '/v1/audio/speech');
         assert.deepEqual(requests.at(-1).body, {
-            model: 'ddalcu/Kokoro-82M-MLX-Serve', input: 'Manual translation', voice: 'bf_emma', response_format: 'wav'
+            model: 'mlx-community/Kokoro-82M-bf16', input: 'Manual translation', voice: 'bf_emma', lang_code: 'b', response_format: 'wav'
         });
         const result = await popup.evaluate(() => chrome.runtime.sendMessage({ action: 'SPEAK_TEXT', text: 'Hello' }));
         assert.deepEqual(result, { success: true });
@@ -269,6 +271,24 @@ async function main() {
         await bubbleResult('Result: Second request');
         await dismiss();
     });
+    await step('word lookups in the popup, selection and keyboard, and concise page labels', async () => {
+        assert.equal(await manual('bank'), '词性与释义\n双语例句 bank');
+        await selectionTranslate('I');
+        await bubbleResult('词性与释义\n双语例句 I');
+        assert.equal(await page.$eval('.pt-translation-bubble', el => getComputedStyle(el).whiteSpace), 'pre-wrap');
+        await dismiss();
+        await select('well-known');
+        await page.keyboard.down('Alt');
+        await page.keyboard.press('a');
+        await page.keyboard.up('Alt');
+        await bubbleResult('词性与释义\n双语例句 well-known');
+        await dismiss();
+        await page.$eval('#first', el => { el.textContent = 'bank'; });
+        await fullPageTranslate();
+        await page.waitForFunction(() => document.querySelector('.pt-translation-line')?.textContent === 'Result: bank');
+        await page.reload();
+        await page.waitForSelector('.pt-floating-widget');
+    });
     await step('shortcut and full page translation; errors are not cached', async () => {
         await select('Keyboard translation');
         await page.keyboard.down('Alt');
@@ -288,11 +308,18 @@ async function main() {
 
     if (process.env.MLX_SERVE_LIVE === '1') {
         await step('live Hy-MT3: manual, selection, keyboard and full page', async () => {
-            await settings({ mlxServePort: Number(process.env.MLX_SERVE_PORT || 11234), translationTimeoutSeconds: 32 });
+            await settings({ mlxGatewayPort: Number(process.env.MLX_SERVE_PORT || 12345), translationTimeoutSeconds: 32 });
             const result = await manual('The meeting starts at nine tomorrow morning.', 35000);
             assert.match(result, /[\u3400-\u9fff]/);
             console.log(`LIVE manual: ${result}`);
             await page.reload();
+            await selectionTranslate('bank');
+            await page.waitForFunction(() => {
+                const text = document.querySelector('.pt-translation-bubble')?.textContent || '';
+                return text.includes('银行') && /岸/.test(text) && /\bbank\b/i.test(text) && text.includes('\n');
+            }, { timeout: 35000 });
+            await page.screenshot({ path: join(artifacts, 'word-lookup.png') });
+            await dismiss();
             await selectionTranslate('Please close the window.');
             await page.waitForFunction(() => /[\u3400-\u9fff]/.test(
                 document.querySelector('.pt-translation-bubble')?.textContent || ''), { timeout: 35000 });
@@ -324,7 +351,7 @@ async function main() {
             assert.deepEqual(result, { success: true });
             await popup.reload();
             await popup.waitForSelector('#localTtsSettings:not(.hidden)');
-            await popup.click('#saveMlxServe');
+            await popup.click('#saveMlxGateway');
             await popup.screenshot({ path: join(artifacts, 'live-popup.png'), fullPage: true });
         });
     }

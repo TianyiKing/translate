@@ -63,20 +63,20 @@
 
     <div class="input-group">
       <span class="group-label">Translation Source</span>
-      <span>Hy-MT3-30B-A3B · mlx-serve</span>
+      <span>Hy-MT3-30B-A3B-MLX-BF16 · mlx_gateway</span>
     </div>
     <div class="settings-group">
-      <div id="mlxServeInputs" class="hidden">
+      <div id="mlxGatewayInputs" class="hidden">
         <div class="input-group">
-          <label for="mlxServePort">mlx-serve port (translation and speech)</label>
-          <input type="number" id="mlxServePort" min="1" max="65535" step="1" required>
+          <label for="mlxGatewayPort">mlx_gateway port (translation and speech)</label>
+          <input type="number" id="mlxGatewayPort" min="1" max="65535" step="1" required>
         </div>
         <div class="input-group">
           <label for="translationTimeoutSeconds">Translation timeout (seconds)</label>
           <input type="number" id="translationTimeoutSeconds" min="1" max="120" step="1" required>
         </div>
       </div>
-      <button id="saveMlxServe" class="secondary-btn" aria-controls="mlxServeInputs" aria-expanded="false">Edit mlx-serve Settings</button>
+      <button id="saveMlxGateway" class="secondary-btn" aria-controls="mlxGatewayInputs" aria-expanded="false">Edit mlx_gateway Settings</button>
     </div>
     <div class="radio-group">
       <span class="group-label">TTS Source</span>
@@ -86,7 +86,7 @@
       </label>
       <label class="radio-item">
         <input type="radio" name="ttsProvider" value="local">
-        <span>Kokoro-82M · mlx-serve</span>
+        <span>Kokoro-82M · mlx_gateway</span>
       </label>
     </div>
     <div id="localTtsSettings" class="settings-group hidden">

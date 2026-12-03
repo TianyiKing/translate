@@ -112,15 +112,15 @@ const waitForAbort = signal => new Promise((resolve, reject) => {
 
 test('settings default to the shared loopback port and validate stored values', () => {
     const { context } = load();
-    const defaults = { port: 11234, timeoutSeconds: 32, ttsProvider: 'google', voice: 'af_heart' };
+    const defaults = { port: 12345, timeoutSeconds: 32, ttsProvider: 'google', voice: 'af_heart' };
     for (const value of [undefined, null, '', true, [], 0, -1, 1.5, 'bad', Infinity, 999999]) {
         assert.deepEqual(plain(context.getMlxSettings({
-            mlxServePort: value, translationTimeoutSeconds: value, localTtsVoice: 'unknown'
+            mlxGatewayPort: value, translationTimeoutSeconds: value, localTtsVoice: 'unknown'
         })), defaults);
     }
     for (const [port, timeoutSeconds] of [[1, 1], [65535, 120], [9000, 45]]) {
         assert.deepEqual(plain(context.getMlxSettings({
-            mlxServePort: String(port), translationTimeoutSeconds: String(timeoutSeconds)
+            mlxGatewayPort: String(port), translationTimeoutSeconds: String(timeoutSeconds)
         })), { ...defaults, port, timeoutSeconds });
     }
 });
@@ -140,14 +140,30 @@ test('upgrade removes obsolete endpoints and credentials, preserving TTS, UI sta
             translationTimeoutSeconds: 48, floatingMode: true, lastInput: 'saved'
         });
     }
-    const env = load('background.js', { mlxServePort: 9001, translationTimeoutSeconds: 10, hyMt2TimeoutSeconds: 60 });
+    const env = load('background.js', { mlxGatewayPort: 9001, translationTimeoutSeconds: 10, hyMt2TimeoutSeconds: 60 });
     await env.listeners.install();
-    assert.equal(env.store.mlxServePort, 9001);
+    assert.equal(env.store.mlxGatewayPort, 9001);
     assert.equal(env.store.translationTimeoutSeconds, 10);
 });
 
+test('migrates the old default port once and preserves explicitly configured gateway ports', async () => {
+    for (const [settings, port] of [
+        [{ mlxServePort: '11234' }, 12345],
+        [{ mlxServePort: 9001 }, 9001],
+        [{ mlxServePort: 'invalid' }, 12345],
+        [{ mlxGatewayPort: 11234, mlxServePort: 9001 }, 11234]
+    ]) {
+        const env = load('background.js', settings);
+        assert.equal(env.context.getMlxSettings(env.store).port, port);
+        await env.listeners.install();
+        await env.listeners.install();
+        assert.equal(env.store.mlxGatewayPort, port);
+        assert.equal(env.store.mlxServePort, undefined);
+    }
+});
+
 test('all current and legacy senders route exclusively to Hy-MT3', async () => {
-    const env = load('background.js', { mlxServePort: 9001, provider: 'baidu' });
+    const env = load('background.js', { mlxGatewayPort: 9001, provider: 'baidu' });
     let calls = 0;
     env.context.fetch = async (url, options) => {
         calls++;
@@ -155,11 +171,11 @@ test('all current and legacy senders route exclusively to Hy-MT3', async () => {
         assert.equal(options.method, 'POST');
         assert.equal(options.headers['Content-Type'], 'application/json');
         assert.deepEqual(JSON.parse(options.body), {
-            model: 'Tencent-Hunyuan/Hy-MT3-30B-A3B-GGUF',
+            model: 'Hy-MT3-30B-A3B-MLX-BF16',
             messages: [{ role: 'user', content: '将以下文本翻译为简体中文，注意只需要输出翻译后的结果，不要额外解释：\n\nHello\nworld' }],
-            stream: false, temperature: 0.7, top_p: 1, top_k: 0, repetition_penalty: 1, max_tokens: 4096
+            stream: false, temperature: 0, max_tokens: 4096
         });
-        return response({ choices: [{ message: { content: '  你好，世界。\n' } }] });
+        return response({ choices: [{ finish_reason: 'stop', message: { content: '  你好，世界。\n' } }] });
     };
     for (const provider of ['baidu', 'google', 'local', 'hy_mt2', undefined]) {
         assert.equal((await env.send({ action: 'TRANSLATE_TEXT', text: 'Hello\nworld', provider })).translation, '你好，世界。');
@@ -168,14 +184,34 @@ test('all current and legacy senders route exclusively to Hy-MT3', async () => {
     assert.equal(env.clock.timers.size, 0);
 });
 
+test('interactive English words request dictionary entries, while phrases and page segments request translations', async () => {
+    const env = load();
+    let prompt;
+    env.context.fetch = async (url, options) => {
+        prompt = JSON.parse(options.body).messages[0].content;
+        return response({ choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] });
+    };
+    for (const [text, mode, lookup] of [
+        [' bank ', 'auto', true], ['I', 'auto', true], ['a', 'auto', true], ['well-known', 'auto', true],
+        ["don't", 'auto', true], ['don’t', 'auto', true], ['café', 'auto', true],
+        ['river bank', 'auto', false], ['Stop!', 'auto', false], ['10.5', 'auto', false],
+        ['苹果', 'auto', false], ['bank', 'page', false]
+    ]) {
+        await env.send({ action: 'TRANSLATE_TEXT', text, mode });
+        assert.equal(prompt.includes('英汉词典'), lookup, text);
+        assert.ok(prompt.endsWith('\n\n' + text));
+    }
+});
+
 test('failed, malformed, wrong-model and truncated responses do not return successful translations', async t => {
     const cases = [
         ['connection', async () => { throw new TypeError('offline'); }, 'ERROR:MLX_CONNREFUSED'],
         ['HTTP', async () => ({ ok: false, status: 500 }), 'ERROR:FAILED'],
         ['JSON', async () => ({ ok: true, json: async () => { throw new SyntaxError(); } }), 'ERROR:FAILED'],
         ['truncated', async () => response({ choices: [{ message: { content: 'partial' }, finish_reason: 'length' }] }), 'ERROR:INCOMPLETE'],
-        ['wrong model', async () => response({ model: 'other', choices: [{ message: { content: 'wrong' } }] }), 'ERROR:FAILED'],
-        ...[null, {}, { choices: [] }, { choices: [{ message: { content: '  ' } }] }]
+        ['missing finish reason', async () => response({ choices: [{ message: { content: 'partial' } }] }), 'ERROR:FAILED'],
+        ['wrong model', async () => response({ model: 'other', choices: [{ finish_reason: 'stop', message: { content: 'wrong' } }] }), 'ERROR:FAILED'],
+        ...[null, {}, { choices: [] }, { choices: [{ finish_reason: 'stop', message: { content: '  ' } }] }]
             .map((value, i) => [`invalid ${i}`, async () => response(value), 'ERROR:FAILED'])
     ];
     for (const [name, fetch, expected] of cases) {
@@ -223,20 +259,23 @@ test('custom timeout is honored and a long success releases keepalive', async ()
     await flush();
     await env.clock.tick(41000);
     assert.equal(env.keepalives(), 2);
-    finish(response({ choices: [{ message: { content: 'done' } }] }));
+    finish(response({ choices: [{ finish_reason: 'stop', message: { content: 'done' } }] }));
     assert.equal(await success, 'done');
     assert.equal(env.clock.timers.size, 0);
 });
 
 test('Kokoro receives OpenAI speech fields, Google keeps its English TTS URL, both use offscreen', async () => {
-    for (const provider of ['local', 'google']) {
-        const env = load('background.js', { ttsProvider: provider, mlxServePort: 9002, localTtsVoice: 'bm_george' });
+    for (const [provider, voice, language] of [
+        ['local', 'af_heart', 'a'], ['local', 'am_michael', 'a'],
+        ['local', 'bf_emma', 'b'], ['local', 'bm_george', 'b'], ['google']
+    ]) {
+        const env = load('background.js', { ttsProvider: provider, mlxGatewayPort: 9002, localTtsVoice: voice });
         env.context.readAudio = async () => 'data:audio/test;base64,AA==';
         env.context.fetch = async (url, options) => {
             if (provider === 'local') {
                 assert.equal(url, 'http://127.0.0.1:9002/v1/audio/speech');
                 assert.deepEqual(JSON.parse(options.body), {
-                    model: 'ddalcu/Kokoro-82M-MLX-Serve', input: 'Hello & bye', voice: 'bm_george', response_format: 'wav'
+                    model: 'mlx-community/Kokoro-82M-bf16', input: 'Hello & bye', voice, lang_code: language, response_format: 'wav'
                 });
             } else {
                 const target = new URL(url);
@@ -258,7 +297,7 @@ test('Kokoro receives OpenAI speech fields, Google keeps its English TTS URL, bo
 test('Kokoro timeout, connection, HTTP and empty audio failures skip playback', async () => {
     for (const [fetch, expected] of [
         [async (url, { signal }) => ({ ok: true, blob: () => waitForAbort(signal) }), /timed out/],
-        [async () => { throw new TypeError(); }, /reach mlx-serve/],
+        [async () => { throw new TypeError(); }, /reach mlx_gateway/],
         [async () => ({ ok: false }), /Kokoro speech request failed/],
         [async () => ({ ok: true, blob: async () => new Blob([]) }), /Kokoro speech request failed/]
     ]) {
@@ -277,7 +316,7 @@ test('page waits for the background deadline and handles broken channels', async
     const env = load('content.js', { provider: 'google' });
     let completed = false;
     const result = env.context.translateText('Hello').then(value => { completed = true; return value; });
-    assert.deepEqual(plain(env.pending[0].request), { action: 'TRANSLATE_TEXT', text: 'Hello' });
+    assert.deepEqual(plain(env.pending[0].request), { action: 'TRANSLATE_TEXT', text: 'Hello', mode: 'auto' });
     await env.clock.tick(31000);
     assert.equal(completed, false);
     env.pending[0].resolve({ translation: 'done' });
@@ -294,7 +333,7 @@ for (const method of ['showTranslationBubble', 'showTranslationBubbleAtMouse']) 
     test(`${method}: closing keeps request pending; old reply cannot overwrite new bubble`, async () => {
         const env = load('content.js');
         const show = text => method === 'showTranslationBubble'
-            ? env.context[method](100, 100, text) : env.context[method](text);
+            ? env.context[method](() => ({ x: 100, top: 90, bottom: 100 }), text) : env.context[method](text);
         const old = show('First');
         await flush();
         env.context.removeBubble();

@@ -1,7 +1,7 @@
 importScripts('translator.js');
 
-const HY_MT3_MODEL = 'Tencent-Hunyuan/Hy-MT3-30B-A3B-GGUF';
-const KOKORO_MODEL = 'ddalcu/Kokoro-82M-MLX-Serve';
+const HY_MT3_MODEL = 'Hy-MT3-30B-A3B-MLX-BF16';
+const KOKORO_MODEL = 'mlx-community/Kokoro-82M-bf16';
 
 // Cover model loading, inference and reading the body with one deadline.
 async function requestMlx(port, path, body, timeoutSeconds, readResponse) {
@@ -24,13 +24,13 @@ async function requestMlx(port, path, body, timeoutSeconds, readResponse) {
             return { error: 'ERROR:MLX_CONNREFUSED' };
         }
         if (!response.ok) {
-            console.error('mlx-serve request failed:', path, response.status);
+            console.error('mlx_gateway request failed:', path, response.status);
             return { error: 'ERROR:FAILED' };
         }
         return { value: await readResponse(response) };
     } catch (error) {
         if (controller.signal.aborted) return { error: 'ERROR:TIMEOUT' };
-        console.error('mlx-serve response error:', error);
+        console.error('mlx_gateway response error:', error);
         return { error: 'ERROR:FAILED' };
     } finally {
         clearTimeout(timeoutId);
@@ -38,20 +38,22 @@ async function requestMlx(port, path, body, timeoutSeconds, readResponse) {
     }
 }
 
-async function translateWithHyMt3(text) {
-    const settings = await chrome.storage.local.get(['mlxServePort', 'translationTimeoutSeconds']);
+async function translateWithHyMt3(text, mode) {
+    const settings = await chrome.storage.local.get(['mlxGatewayPort', 'mlxServePort', 'translationTimeoutSeconds']);
     const { port, timeoutSeconds } = getMlxSettings(settings);
+    const prompt = mode !== 'page' && isEnglishWord(text)
+        ? '你正在为英汉词典编写词条。请解释以下英文词的常用中文含义。常见的不同含义分别列出，最多三项；只给确有的义项。' +
+          '每项使用“词性｜中文释义（简短用法）”格式，单独一行。若是缩写或缩约词，注明常见原形。' +
+          '最后单独给出一个自然的英文例句及其中文译文。使用简体中文和纯文本。'
+        : '将以下文本翻译为简体中文，注意只需要输出翻译后的结果，不要额外解释：';
     const body = {
         model: HY_MT3_MODEL,
         messages: [{
             role: 'user',
-            content: `将以下文本翻译为简体中文，注意只需要输出翻译后的结果，不要额外解释：\n\n${text}`
+            content: `${prompt}\n\n${text}`
         }],
         stream: false,
-        temperature: 0.7,
-        top_p: 1,
-        top_k: 0, // mlx-serve uses zero to disable top-k filtering.
-        repetition_penalty: 1,
+        temperature: 0,
         max_tokens: 4096
     };
     const { value, error } = await requestMlx(port, 'chat/completions', body, timeoutSeconds, res => res.json());
@@ -59,6 +61,7 @@ async function translateWithHyMt3(text) {
     if (value?.model && value.model !== HY_MT3_MODEL) return 'ERROR:FAILED';
     const choice = value?.choices?.[0];
     if (choice?.finish_reason === 'length') return 'ERROR:INCOMPLETE';
+    if (choice?.finish_reason !== 'stop') return 'ERROR:FAILED';
     const content = choice?.message?.content;
     return typeof content === 'string' && content.trim() ? content.trim() : 'ERROR:FAILED';
 }
@@ -102,17 +105,21 @@ async function ensureOffscreenDocument() {
 }
 
 async function speakText(text) {
-    const settings = await chrome.storage.local.get(['ttsProvider', 'mlxServePort', 'localTtsVoice']);
+    const settings = await chrome.storage.local.get(['ttsProvider', 'mlxGatewayPort', 'mlxServePort', 'localTtsVoice']);
     const { port, voice, ttsProvider } = getMlxSettings(settings);
     let audioData;
     if (ttsProvider === 'local') {
-        const body = { model: KOKORO_MODEL, input: text, voice, response_format: 'wav' };
+        const body = {
+            model: KOKORO_MODEL, input: text, voice,
+            lang_code: voice.startsWith('b') ? 'b' : 'a',
+            response_format: 'wav'
+        };
         const result = await requestMlx(port, 'audio/speech', body, 30, readAudio);
         if (result.error) {
             const messages = {
                 'ERROR:TIMEOUT': 'Kokoro speech request timed out.',
-                'ERROR:MLX_CONNREFUSED': 'Cannot reach mlx-serve. Check the service and port.',
-                'ERROR:FAILED': 'Kokoro speech request failed. Check that mlx-serve lists the Kokoro model.'
+                'ERROR:MLX_CONNREFUSED': 'Cannot reach mlx_gateway. Check the service and port.',
+                'ERROR:FAILED': 'Kokoro speech request failed. Check that mlx_gateway lists the Kokoro model.'
             };
             return { success: false, error: messages[result.error] };
         }
@@ -126,8 +133,13 @@ async function speakText(text) {
 }
 
 chrome.runtime.onInstalled.addListener(async () => {
-    const settings = await chrome.storage.local.get(['ttsProvider', 'translationTimeoutSeconds', 'hyMt2TimeoutSeconds']);
+    const settings = await chrome.storage.local.get([
+        'mlxGatewayPort', 'mlxServePort', 'ttsProvider', 'translationTimeoutSeconds', 'hyMt2TimeoutSeconds'
+    ]);
     const updates = {};
+    if (settings.mlxGatewayPort === undefined && settings.mlxServePort !== undefined) {
+        updates.mlxGatewayPort = getMlxSettings(settings).port;
+    }
     if (settings.ttsProvider !== 'local' && settings.ttsProvider !== 'google') updates.ttsProvider = 'google';
     if (settings.translationTimeoutSeconds === undefined && validInteger(settings.hyMt2TimeoutSeconds, 120)) {
         updates.translationTimeoutSeconds = Number(settings.hyMt2TimeoutSeconds);
@@ -135,13 +147,13 @@ chrome.runtime.onInstalled.addListener(async () => {
     if (Object.keys(updates).length) await chrome.storage.local.set(updates);
     await chrome.storage.local.remove([
         'provider', 'useBaidu', 'baiduAppId', 'baiduSecret', 'localModelName', 'localModelPort',
-        'hyMt2Port', 'hyMt2TimeoutSeconds', 'localTtsUrl'
+        'hyMt2Port', 'hyMt2TimeoutSeconds', 'localTtsUrl', 'mlxServePort'
     ]);
 });
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     if (request.action === 'TRANSLATE_TEXT') {
-        translateWithHyMt3(request.text)
+        translateWithHyMt3(request.text, request.mode)
             .then(translation => sendResponse({ translation }))
             .catch(() => sendResponse({ translation: 'ERROR:FAILED' }));
         return true;

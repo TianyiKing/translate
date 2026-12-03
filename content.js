@@ -243,13 +243,13 @@ async function startTranslation() {
 
                 // Fetch if not in cache
                 if (!translation) {
-                    translation = await translateText(text);
+                    translation = await translateText(text, 'page');
                     if (!translation) {
                         translation = '翻译错误';
                     } else if (translation === 'ERROR:TIMEOUT') {
                         translation = '翻译超时';
                     } else if (translation === 'ERROR:MLX_CONNREFUSED') {
-                        translation = '无法连接 mlx-serve 翻译服务';
+                        translation = '无法连接 mlx_gateway 翻译服务';
                     } else if (translation === 'ERROR:INCOMPLETE') {
                         translation = '译文不完整，请缩短原文';
                     } else if (translation.startsWith('ERROR:')) {
@@ -354,7 +354,7 @@ document.addEventListener('keydown', async (e) => {
     if (e.altKey && (e.key === 'a' || e.key === 'A' || e.code === 'KeyA')) {
         const selection = window.getSelection();
         const text = selection.toString().trim();
-        if (text && isEnglish(text)) {
+        if (isEnglish(text) || isEnglishWord(text)) {
             // Calculate position: centered above text box, slightly below mouse
             // User request: "mouse position should be in the middle of the text box's top edge"
             // "if no space below, show above"
@@ -374,93 +374,21 @@ document.addEventListener('keydown', async (e) => {
     }
 });
 
-async function showTranslationBubbleAtMouse(text) {
-    removeBubble();
-    removePopup(); // Also remove selection popup if present
+function positionBubble(bubble, x, anchorTop, anchorBottom, centered) {
+    const { width, height } = bubble.getBoundingClientRect();
+    const margin = 10;
+    const gap = centered ? 15 : 5;
+    const left = centered ? x - width / 2 : x;
+    const below = anchorBottom + gap;
+    const above = anchorTop - gap - height;
+    const top = below + height > window.innerHeight - margin && above >= margin ? above : below;
+    bubble.style.left = `${Math.max(margin, Math.min(left, window.innerWidth - width - margin))}px`;
+    bubble.style.top = `${Math.max(margin, Math.min(top, window.innerHeight - height - margin))}px`;
+}
 
-    const bubble = document.createElement('div');
-    bubble.className = 'pt-translation-bubble';
-    bubble.textContent = 'Translating...';
-
-    // Initial style to get dimensions (hidden but rendered)
-    bubble.style.visibility = 'hidden';
-    document.body.appendChild(bubble);
-    activeBubble = bubble;
-
-    // Helper to update position
-    const updatePosition = () => {
-        if (activeBubble !== bubble || !bubble.isConnected) return;
-
-        // Get dimensions
-        const rect = bubble.getBoundingClientRect();
-        const width = rect.width;
-        const height = rect.height;
-        const gap = 15; // Increased gap
-
-        // Calculate Position
-        // Default: Mouse is at top-center of bubble (so bubble is below mouse)
-        // Bubble Top = MouseY + gap
-        // Bubble Left = MouseX - (Width / 2)
-
-        let top = mouseY + gap;
-        let left = mouseX - (width / 2);
-
-        // Viewport dimensions
-        const viewportWidth = window.innerWidth;
-        const viewportHeight = window.innerHeight;
-
-        // 1. Vertical Adjustment
-        // Only flip to above if it strictly overflows bottom AND there is space above
-        if (top + height > viewportHeight) {
-            // Check if there is enough space above
-            if (mouseY - gap - height > 0) {
-                // Show above: Bubble Bottom = MouseY - gap
-                top = mouseY - gap - height;
-            } else {
-                // Not enough space above either, or just slightly overflowing bottom.
-                // If it overflows bottom, we might just have to clamp it to bottom edge?
-                // But user prefers "below".
-                // Let's try to keep it below but shift it up slightly if needed, 
-                // OR if it really doesn't fit, put it above.
-                // User said: "If below space is not enough, then place above."
-                // So the flip logic is correct, but maybe we should ensure we don't flip prematurely.
-
-                // Let's stick to the flip, but maybe clamp 'top' if it's above?
-                // Actually, the previous logic was fine for "if not enough space below".
-                // Maybe the issue was the gap was too small so it felt "on top".
-                // With gap=15, it should be better.
-
-                // Let's also ensure we don't go off the top if we flip.
-                top = Math.max(10, mouseY - gap - height);
-            }
-        }
-
-        // 2. Horizontal Adjustment
-        // If left < 0, shift right
-        if (left < 10) {
-            left = 10;
-        }
-        // If right > viewportWidth, shift left
-        if (left + width > viewportWidth - 10) {
-            left = viewportWidth - width - 10;
-        }
-
-        // Apply styles
-        bubble.style.top = `${top}px`;
-        bubble.style.left = `${left}px`;
-        bubble.style.visibility = 'visible';
-    };
-
-    // Initial Position
-    updatePosition();
-
-    const translation = await translateText(text);
-    if (activeBubble === bubble && bubble.isConnected) {
-        bubble.textContent = translationMessage(translation);
-
-        // Re-calculate position after content update
-        updatePosition();
-    }
+function showTranslationBubbleAtMouse(text) {
+    removePopup();
+    return showTranslationBubble(() => ({ x: mouseX, top: mouseY, bottom: mouseY }), text, true);
 }
 
 // Selection Translation Logic
@@ -515,7 +443,10 @@ function createPopup(x, y, text) {
         e.stopPropagation();
         e.preventDefault(); // Prevent default click actions
         // Keep the popup, show translation bubble
-        await showTranslationBubble(x, y + 40, text);
+        await showTranslationBubble(() => {
+            const { left, top, bottom } = popup.getBoundingClientRect();
+            return { x: left, top, bottom };
+        }, text);
     };
 
     const speakBtn = document.createElement('button');
@@ -534,20 +465,24 @@ function createPopup(x, y, text) {
     activePopup = popup;
 }
 
-async function showTranslationBubble(x, y, text) {
+async function showTranslationBubble(anchor, text, centered = false) {
     removeBubble();
 
     const bubble = document.createElement('div');
     bubble.className = 'pt-translation-bubble';
-    bubble.style.left = `${x}px`;
-    bubble.style.top = `${y}px`;
     bubble.textContent = 'Translating...';
     document.body.appendChild(bubble);
     activeBubble = bubble;
+    const position = () => {
+        const { x, top, bottom } = anchor();
+        positionBubble(bubble, x, top, bottom, centered);
+    };
+    position();
 
     const translation = await translateText(text);
     if (activeBubble === bubble && bubble.isConnected) {
         bubble.textContent = translationMessage(translation);
+        position();
     }
 }
 
@@ -563,7 +498,7 @@ document.addEventListener('mouseup', (e) => {
         const selection = window.getSelection();
         const text = selection.toString().trim();
 
-        if (text && isEnglish(text)) {
+        if (isEnglish(text) || isEnglishWord(text)) {
             const range = selection.getRangeAt(0);
             const rect = range.getBoundingClientRect();
 

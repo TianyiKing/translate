@@ -9,14 +9,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const ttsRadios = document.querySelectorAll('input[name="ttsProvider"]');
   const voiceSettings = document.getElementById('localTtsSettings');
   const voiceSelect = document.getElementById('localTtsVoice');
-  const portInput = document.getElementById('mlxServePort');
+  const portInput = document.getElementById('mlxGatewayPort');
   const timeoutInput = document.getElementById('translationTimeoutSeconds');
-  const mlxInputs = document.getElementById('mlxServeInputs');
-  const saveMlx = document.getElementById('saveMlxServe');
+  const mlxInputs = document.getElementById('mlxGatewayInputs');
+  const saveMlx = document.getElementById('saveMlxGateway');
 
   chrome.storage.local.get([
     'selectionMode', 'floatingMode', 'shortcutsEnabled', 'lastInput', 'lastOutput',
-    'ttsProvider', 'localTtsVoice', 'mlxServePort', 'translationTimeoutSeconds'
+    'ttsProvider', 'localTtsVoice', 'mlxGatewayPort', 'mlxServePort', 'translationTimeoutSeconds'
   ], result => {
     const settings = getMlxSettings(result);
     selectionToggle.checked = !!result.selectionMode;
@@ -79,17 +79,17 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!portInput.reportValidity() || !timeoutInput.reportValidity()) return;
       try {
         await chrome.storage.local.set({
-          mlxServePort: portInput.valueAsNumber,
+          mlxGatewayPort: portInput.valueAsNumber,
           translationTimeoutSeconds: timeoutInput.valueAsNumber
         });
       } catch {
-        alert('Could not save mlx-serve settings.');
+        alert('Could not save mlx_gateway settings.');
         return;
       }
     }
     mlxInputs.classList.toggle('hidden', editing);
     saveMlx.setAttribute('aria-expanded', String(!editing));
-    saveMlx.textContent = editing ? 'Edit mlx-serve Settings' : 'Save mlx-serve Settings';
+    saveMlx.textContent = editing ? 'Edit mlx_gateway Settings' : 'Save mlx_gateway Settings';
   });
 
   let latestRequest = 0;

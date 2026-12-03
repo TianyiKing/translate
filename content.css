@@ -59,6 +59,8 @@ body.pt-hide-translations .pt-translation-line {
     max-width: 70vw;
     max-height: 80vh;
     overflow-y: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
     font-family: 'Inter', sans-serif;
     font-size: 14px;
     color: #111827;
